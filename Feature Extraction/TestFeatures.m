@@ -101,3 +101,20 @@ assert(isequal(ZC(X,0), [4 0]));
 assert(isequal(SSC(X,0), [3 0]));
 
 disp('Test 5 passed');
+
+%% Test 6 - Combined feature extraction
+
+X = [1  2;
+    -2  2;
+     3  2;
+    -4  2;
+     5  2];
+
+features = ExtractFeatures(X, 0, 0);
+
+expected = [3, 2, sqrt(11), 2, 24, 0, 4, 0, 3, 0];
+
+assert(isequal(size(features), [1 10]));
+assert(all(abs(features - expected) < 1e-10));
+
+disp('Test 6 passed');
