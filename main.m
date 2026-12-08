@@ -2,6 +2,8 @@ clear;
 clc;
 close all;
 
+fs = 2000;
+
 %% Add paths
 addpath('Filtering');
 addpath('Feature Extraction');
@@ -11,7 +13,7 @@ addpath('Feature Extraction');
 %% Load gesture
 data = load('S1_M1_R1.mat');
 emg = data.emg;
-fs  = data.Fs;
+
 
 %% Filtering
 filteredEMG = filterEMG(emg, fs, [], "realtime");
@@ -31,15 +33,7 @@ for i = 1:numWindows
     features(i, :) = ExtractFeatures(x, thresholdZC, thresholdSSC);
 end
 
-%% Feature analysis
-featureMin = min(features, [], 1);
-featureMax = max(features, [], 1);
-featureMean = mean(features, 1);
-featureStd = std(features, 0, 1);
+%% AI training
+model = Train_AI(features, labels);
 
-featureStats = table(featureMin', featureMax', ...
-    featureMean', featureStd', ...
-    'VariableNames', {'Min', 'Max', 'Mean', 'Std'});
-
-disp(featureStats);
 
