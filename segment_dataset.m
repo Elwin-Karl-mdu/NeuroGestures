@@ -1,58 +1,156 @@
-%% Segment EMG dataset into movements and repetitions
+%% Segment selected EMG movements and resting periods
+function [totalActive, totalRest] = segment_dataset(inputFolder, outputFolder)
 
-clear;
-clc;
-close all;
 
 %% Settings
 
-inputFolder = 'Reduced_dataset';
-
 Fs = 2000;
-Exercise = 17;
+Movements = [1 2 5 6];
 Repetitions = 6;
 channels = [1 2];
 
-%% Load dataset
+%% Find all reduced dataset files
 
 files = dir(fullfile(inputFolder, '**', ...
-    'S1_E1_A1_reduced.mat'));
+    '*_E1_A1_reduced.mat'));
 
-data = load(fullfile(files(1).folder, files(1).name));
+if isempty(files)
+    error('No dataset files found.');
+end
 
-emg = double(data.emg(:, channels));
+fprintf('Found %d subjects\n', length(files));
 
-labels = data.stimulus(:);
+totalActive = 0;
+totalRest = 0;
 
-%% Segment movements
+%% Process all subjects
 
-segments = cell(Exercise, Repetitions);
+for fileIdx = 1:length(files)
 
-for movement = 1:Exercise
+    data = load(fullfile(files(fileIdx).folder, ...
+        files(fileIdx).name));
 
-    % Find samples belonging to current movement
-    active = labels == movement;
+    emg = double(data.emg(:, channels));
+    labels = data.stimulus(:);
 
-    % Find start and end of each repetition
-    edges = diff([0; double(active); 0]);
+    N = size(emg, 1);
 
-    startIdx = find(edges == 1);
-    endIdx = find(edges == -1) - 1;
-
-    numDetected = length(startIdx);
-
-    fprintf('Movement %2d: %d repetitions\n', ...
-        movement, numDetected);
-
-    if numDetected ~= Repetitions
-        warning('Unexpected repetition count for movement %d', ...
-            movement);
+    if length(labels) ~= N
+        error('EMG and stimulus length mismatch.');
     end
 
-    for rep = 1:min(numDetected, Repetitions)
+    % Extract subject name from filename
+    subject = regexp(files(fileIdx).name, ...
+        '^S\d+', 'match', 'once');
 
-        segments{movement, rep} = ...
-            emg(startIdx(rep):endIdx(rep), :);
+    fprintf('\nProcessing %s\n', subject);
+
+    %% Process selected movements
+
+    for movement = Movements
+
+        movementFolder = fullfile(outputFolder, ...
+            subject, sprintf('M%d', movement));
+
+        if ~exist(movementFolder, 'dir')
+            mkdir(movementFolder);
+        end
+
+        %% Find active repetitions
+
+        active = labels == movement;
+
+        edges = diff([0; double(active); 0]);
+
+        startIdx = find(edges == 1);
+        endIdx = find(edges == -1) - 1;
+
+        numDetected = length(startIdx);
+
+        fprintf('Movement %d: %d repetitions\n', ...
+            movement, numDetected);
+
+        if numDetected ~= Repetitions
+            warning('Unexpected repetition count');
+            continue;
+        end
+
+        %% Save active repetitions
+
+        for rep = 1:Repetitions
+
+            signal = emg(startIdx(rep):endIdx(rep), :);
+
+            label = movement;
+            repetition = rep;
+
+            filename = sprintf('%s_M%d_R%d.mat', ...
+                subject, movement, rep);
+
+            save(fullfile(movementFolder, filename), ...
+                'signal', 'Fs', 'subject', ...
+                'movement', 'repetition', 'label');
+
+            totalActive = totalActive + 1;
+
+        end
+
+        %% Find resting periods
+
+        % Rest before first repetition
+        firstRestStart = startIdx(1);
+
+        while firstRestStart > 1 && ...
+                labels(firstRestStart - 1) == 0
+
+            firstRestStart = firstRestStart - 1;
+
+        end
+
+        % Rest after last repetition
+        lastRestEnd = endIdx(end);
+
+        while lastRestEnd < N && ...
+                labels(lastRestEnd + 1) == 0
+
+            lastRestEnd = lastRestEnd + 1;
+
+        end
+
+        % Start and end of all seven resting periods
+        restStart = [firstRestStart; endIdx + 1];
+        restEnd = [startIdx - 1; lastRestEnd];
+
+        %% Save resting periods
+
+        for rest = 1:Repetitions + 1
+            % Skip duplicate resting periods
+            if (movement == 2 || movement == 6) && rest == 1
+                continue;
+            end
+            idx = restStart(rest):restEnd(rest);
+
+            if isempty(idx) || any(labels(idx) ~= 0)
+                warning('Invalid rest period: %s M%d Rest%d', ...
+                    subject, movement, rest);
+                continue;
+            end
+
+            signal = emg(idx, :);
+
+            label = 0;
+            restNumber = rest;
+
+            filename = sprintf('%s_M%d_Rest%d.mat', ...
+                subject, movement, rest);
+
+            save(fullfile(movementFolder, filename), ...
+                'signal', 'Fs', 'subject', ...
+                'movement', 'restNumber', 'label');
+
+            totalRest = totalRest + 1;
+
+        end
 
     end
 
@@ -60,112 +158,45 @@ end
 
 %% Verify segmentation
 
-numExpected = Exercise * Repetitions;
-numDetected = sum(~cellfun(@isempty, segments(:)));
+expectedActive = length(files) * ...
+    length(Movements) * Repetitions;
+
+expectedRest = length(files) * ...
+    (length(Movements) * (Repetitions + 1) - 2);
 
 fprintf('\n--- Segmentation summary ---\n');
-fprintf('Expected repetitions: %d\n', numExpected);
-fprintf('Extracted repetitions: %d\n', numDetected);
 
-if numDetected == numExpected
-    fprintf('SUCCESS: All repetitions extracted!\n');
+fprintf('Subjects: %d\n', length(files));
+
+fprintf('Expected active segments: %d\n', expectedActive);
+fprintf('Saved active segments: %d\n', totalActive);
+
+fprintf('Expected rest segments: %d\n', expectedRest);
+fprintf('Saved rest segments: %d\n', totalRest);
+
+fprintf('Total saved files: %d\n', ...
+    totalActive + totalRest);
+
+if totalActive == expectedActive && ...
+        totalRest == expectedRest && length(files) == 40
+
+    fprintf('SUCCESS: All segments extracted!\n');
+
 else
-    warning('Incorrect number of repetitions!');
+
+    warning('Some segments are missing or subject count differs.');
+
 end
 
-%% Save segmented movements and repetitions
+if totalActive == expectedActive && ...
+        totalRest == expectedRest && length(files) == 40
 
-outputFolder = 'Segmented_dataset';
+    fprintf('SUCCESS: All segments extracted!\n');
 
-subject = data.subject;
-exercise = data.exercise;
-
-subjectFolder = fullfile(outputFolder, ...
-    sprintf('S%d', subject));
-
-% Create output folder
-if ~exist(subjectFolder, 'dir')
-    mkdir(subjectFolder);
-end
-
-savedFiles = 0;
-
-for movement = 1:Exercise
-
-    for repetition = 1:Repetitions
-
-        % Extract EMG segment
-        emgSegment = segments{movement, repetition};
-
-        % Skip empty segments
-        if isempty(emgSegment)
-            warning('Empty segment: M%d R%d', ...
-                movement, repetition);
-            continue;
-        end
-
-        % Create filename
-        filename = sprintf('S%d_M%d_R%d.mat', ...
-            subject, movement, repetition);
-
-        filePath = fullfile(subjectFolder, filename);
-
-        % Create output data
-        outputData.subject = subject;
-        outputData.exercise = exercise;
-        outputData.movement = movement;
-        outputData.repetition = repetition;
-        outputData.emg = emgSegment;
-        outputData.Fs = Fs;
-
-        % Save segment
-        save(filePath, '-struct', 'outputData');
-
-        savedFiles = savedFiles + 1;
-
-    end
-end
-
-%% Verify saved files
-
-fprintf('\n--- Saving summary ---\n');
-fprintf('Expected files: %d\n', Exercise * Repetitions);
-fprintf('Saved files: %d\n', savedFiles);
-
-if savedFiles == Exercise * Repetitions
-    fprintf('SUCCESS: All segments saved!\n');
 else
-    warning('Incorrect number of saved files!');
+
+    warning('Some segments are missing or subject count differs.');
+
 end
-%% Visualize selected movement and repetition
 
-selectedMovement = 9;
-selectedRep = 3;
-
-signal = segments{selectedMovement, selectedRep};
-
-t = (0:size(signal,1)-1)' / Fs;
-
-figure;
-
-subplot(2,1,1);
-plot(t, signal(:,1), 'b');
-title('Flexor digitorum');
-ylabel('Amplitude');
-grid on;
-
-subplot(2,1,2);
-plot(t, signal(:,2), 'Color', [0.85 0.33 0.1]);
-title('Extensor digitorum');
-ylabel('Amplitude');
-xlabel('Time [s]');
-grid on;
-
-sgtitle(sprintf('Movement %d - Repetition %d', ...
-    selectedMovement, selectedRep));
-
-testData = load('Segmented_dataset/S1/S1_M7_R3.mat');
-
-disp(testData);
-
-isequal(testData.emg, segments{7,3})
+end % End of function
