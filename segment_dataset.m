@@ -73,6 +73,70 @@ else
     warning('Incorrect number of repetitions!');
 end
 
+%% Save segmented movements and repetitions
+
+outputFolder = 'Segmented_dataset';
+
+subject = data.subject;
+exercise = data.exercise;
+
+subjectFolder = fullfile(outputFolder, ...
+    sprintf('S%d', subject));
+
+% Create output folder
+if ~exist(subjectFolder, 'dir')
+    mkdir(subjectFolder);
+end
+
+savedFiles = 0;
+
+for movement = 1:Exercise
+
+    for repetition = 1:Repetitions
+
+        % Extract EMG segment
+        emgSegment = segments{movement, repetition};
+
+        % Skip empty segments
+        if isempty(emgSegment)
+            warning('Empty segment: M%d R%d', ...
+                movement, repetition);
+            continue;
+        end
+
+        % Create filename
+        filename = sprintf('S%d_M%d_R%d.mat', ...
+            subject, movement, repetition);
+
+        filePath = fullfile(subjectFolder, filename);
+
+        % Create output data
+        outputData.subject = subject;
+        outputData.exercise = exercise;
+        outputData.movement = movement;
+        outputData.repetition = repetition;
+        outputData.emg = emgSegment;
+        outputData.Fs = Fs;
+
+        % Save segment
+        save(filePath, '-struct', 'outputData');
+
+        savedFiles = savedFiles + 1;
+
+    end
+end
+
+%% Verify saved files
+
+fprintf('\n--- Saving summary ---\n');
+fprintf('Expected files: %d\n', Exercise * Repetitions);
+fprintf('Saved files: %d\n', savedFiles);
+
+if savedFiles == Exercise * Repetitions
+    fprintf('SUCCESS: All segments saved!\n');
+else
+    warning('Incorrect number of saved files!');
+end
 %% Visualize selected movement and repetition
 
 selectedMovement = 9;
@@ -99,3 +163,9 @@ grid on;
 
 sgtitle(sprintf('Movement %d - Repetition %d', ...
     selectedMovement, selectedRep));
+
+testData = load('Segmented_dataset/S1/S1_M7_R3.mat');
+
+disp(testData);
+
+isequal(testData.emg, segments{7,3})
