@@ -1,1 +1,6 @@
 *.asv
+Reduced_dataset/
+Filtered_dataset/
+Segmented_Filtered/
+RF_Filtered.mat
+RF_Raw.mat
