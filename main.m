@@ -45,10 +45,11 @@ end
 
 %% Find segmented files
 files = dir(fullfile(outputFolder, '**', '*.mat'));
-
 %% Initialize training data
 allFeatures = [];
 allLabels = [];
+allTypes = strings(0,1);
+allSubjects = strings(0,1);
 
 %% Process all segments
 for fileIdx = 1:length(files)
@@ -60,9 +61,10 @@ for fileIdx = 1:length(files)
     emg = data.signal;
     fs = data.Fs;
     gesture = data.label;
+    type = data.type;
 
     %% Windowing
-    [windows, labels] = Windowing(emg, fs, gesture);
+    [windows, labels] = Windowing(emg, fs, gesture, type);
 
     %% Feature extraction
     numWindows = numel(windows);
@@ -80,6 +82,9 @@ for fileIdx = 1:length(files)
     %% Collect features and labels
     allFeatures = [allFeatures; features];
     allLabels = [allLabels; labels(:)];
+    allTypes = [allTypes; repmat(type, numWindows, 1)];
+    allSubjects = [allSubjects; ...
+    repmat(string(data.subject), numWindows, 1)];
 
 end
 
@@ -98,5 +103,6 @@ std(allFeatures, 0, 1)
 sum(allFeatures == 0, 1)
 
 %% AI training
-model = Train_AI(allFeatures, allLabels);
-
+[model, results] = Train_AI(allFeatures, allLabels, allTypes, "Filtered");
+%% LOSO Test
+LOSO(allFeatures, allLabels, allSubjects);

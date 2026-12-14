@@ -1,4 +1,4 @@
-function [windows, labels] = Windowing(signal,Fs,Gesture)
+function [windows, labels, type] = Windowing(signal,Fs,Gesture, type)
 
 % Settings for 10 predictions every second
 Window_Duration = 0.2;
@@ -14,6 +14,12 @@ windows = cell(Number_of_windows,1);
      labels = repmat(Gesture, Number_of_windows, 1);
     else
         labels = {};
+    end
+
+    if nargin >= 4
+
+    else
+        type = [];
     end
 
     for i = 1:Number_of_windows
