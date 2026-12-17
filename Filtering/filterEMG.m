@@ -50,14 +50,26 @@ elseif strcmpi(mode, 'realtime')
 
     if isempty(state)
 
-        state.fs = fs;
-        state.b = b;
-        state.a = a;
+    state.fs = fs;
+    state.b = b;
+    state.a = a;
 
-        state.zi = zeros(max(length(a), length(b))-1, ...
-            numChannels);
+    filterOrderActual = max(length(a), length(b))-1;
 
-    else
+    state.zi = zeros(filterOrderActual, numChannels);
+
+    % Initialize each channel using its first input sample
+    for ch = 1:numChannels
+
+        initialInput = double(emg(1,ch));
+
+        state.zi(:,ch) = filtic(b, a, ...
+            zeros(filterOrderActual,1), ...
+            initialInput * ones(filterOrderActual,1));
+
+    end
+
+else
 
         if state.fs ~= fs || ...
                 ~isequal(state.b, b) || ...

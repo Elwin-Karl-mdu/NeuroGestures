@@ -5,7 +5,7 @@ close all;
 
 %% 1. Load NinaPro dataset
 
-load(fullfile('Reduced_dataset', 'S1_E1_A1_reduced.mat'));
+load(fullfile('Reduced_dataset', 'S1_E6_A1_reduced.mat'));
 
 % Prepare EMG data (taken directly from the NinaPro dataset)
 fs = double(Fs);

@@ -1,47 +1,51 @@
+
 clear;
 clc;
 close all;
 
-fs = 2000;
+%% =========================================================
+%  MODE SELECTION
+% ==========================================================
 
-%% Add paths
-addpath('Filtering');
-addpath('Feature Extraction');
+mode = "live";       % "train" or "live"
 
-%% Settings
-fs = 2000;
+%% =========================================================
+%  ADD PATHS
+% ==========================================================
 
-inputFolder = 'Reduced_dataset';
-filteredFolder = 'Filtered_dataset';
-outputFolder = 'Segmented_Filtered';
+scriptFolder = fileparts(mfilename('fullpath'));
 
-thresholdZC = 1e-6;
-thresholdSSC = 1e-6;
+addpath(fullfile(scriptFolder, 'Filtering'));
+addpath(fullfile(scriptFolder, 'Feature Extraction'));
 
-%% Filtering
+%% =========================================================
+%  LIVE MODE
+% ==========================================================
 
-if ~exist(filteredFolder, 'dir')
-    mkdir(filteredFolder);
-end
+if mode == "live"
 
-files = dir(fullfile(inputFolder, '*_E1_A1_reduced.mat'));
+    fprintf('Starting live Shimmer mode...\n');
 
-for i = 1:length(files)
+    liveShimmer;
 
-    data = load(fullfile(files(i).folder, files(i).name));
+%% =========================================================
+%  TRAINING MODE
+% ==========================================================
 
-    data.emg = filterEMG(double(data.emg), fs, [], "realtime");
+elseif mode == "train"
 
-    save(fullfile(filteredFolder, files(i).name), '-struct', 'data');
+    fprintf('Starting NinaPro training pipeline...\n');
 
-    fprintf('Filtered %d/%d subjects\n', i, length(files));
+    %% SETTINGS
 
-end
+    fs = 2000;
 
-%% Segmentation
+    inputFolder = fullfile(scriptFolder, 'Reduced_dataset');
+    filteredFolder = fullfile(scriptFolder, 'Filtered_dataset');
+    outputFolder = fullfile(scriptFolder, 'Segmented_Filtered');
 
-[totalActive, totalRest] = segment_dataset( ...
-    filteredFolder, outputFolder);
+    thresholdZC = 0.01;
+    thresholdSSC = 0.01;
 
 %% Find segmented files
 files = dir(fullfile(outputFolder, '**', '*.mat'));
@@ -51,12 +55,9 @@ allLabels = [];
 allTypes = strings(0,1);
 allSubjects = strings(0,1);
 
-%% Process all segments
-for fileIdx = 1:length(files)
+    files = dir(fullfile(inputFolder, '*_E1_A1_reduced.mat'));
 
-    %% Load segment
-    data = load(fullfile(files(fileIdx).folder, ...
-        files(fileIdx).name));
+    for i = 1:length(files)
 
     emg = data.signal;
     fs = data.Fs;
@@ -87,21 +88,20 @@ for fileIdx = 1:length(files)
     allSubjects = [allSubjects; ...
     repmat(string(data.subject), numWindows, 1)];
 
-end
+    [totalActive, totalRest] = segment_dataset( ...
+        filteredFolder, outputFolder);
 
-%% Verify training data
-disp(size(allFeatures));
-disp(size(allLabels));
+    fprintf('Active segments: %d\n', totalActive);
+    fprintf('Rest segments: %d\n', totalRest);
 
-disp(unique(allLabels));
+    %% FIND SEGMENTED FILES
 
-tabulate(allLabels);
+    files = dir(fullfile(outputFolder, '**', '*.mat'));
 
-any(isnan(allFeatures(:)))
-any(isinf(allFeatures(:)))
+    %% INITIALIZE TRAINING DATA
 
-std(allFeatures, 0, 1)
-sum(allFeatures == 0, 1)
+    allFeatures = [];
+    allLabels = [];
 
 %% AI training
 %[model, results] = Train_AI(allFeatures, allLabels, allTypes, "Filtered");
