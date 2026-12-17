@@ -32,7 +32,7 @@ for fileIdx = 1:length(files)
         files(fileIdx).name));
 
     emg = double(data.emg(:, channels));
-    labels = data.stimulus(:);
+    labels = data.restimulus(:);
 
     N = size(emg, 1);
 

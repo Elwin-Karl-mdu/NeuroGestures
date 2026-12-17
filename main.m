@@ -68,17 +68,18 @@ for fileIdx = 1:length(files)
 
     %% Feature extraction
     numWindows = numel(windows);
-    features = zeros(numWindows, 10);
+    features = zeros(numWindows, 24);
 
     for i = 1:numWindows
 
         x = windows{i};
 
         features(i, :) = ExtractFeatures( ...
-            x, thresholdZC, thresholdSSC);
+            x, thresholdZC, thresholdSSC, fs);
 
     end
-
+    % Efter att features (numWindows x 19) har beräknats för aktuell person/fil:
+    features = AddDeltaFeatures(features);   % Nu [numWindows x 30]
     %% Collect features and labels
     allFeatures = [allFeatures; features];
     allLabels = [allLabels; labels(:)];
@@ -103,6 +104,16 @@ std(allFeatures, 0, 1)
 sum(allFeatures == 0, 1)
 
 %% AI training
-[model, results] = Train_AI(allFeatures, allLabels, allTypes, "Filtered");
+%[model, results] = Train_AI(allFeatures, allLabels, allTypes, "Filtered");
 %% LOSO Test
-LOSO(allFeatures, allLabels, allSubjects);
+LOSO(allFeatures, allLabels, allSubjects, fs, ...
+    'NormMethod', 'meanstd', ...
+    'CostPower', 0, ...
+    'NumTrees', 100, ...
+    'MinLeafSize', 10, ...
+    'VoteWindow', 3, ...
+    'TrimEdges', 2, ...
+    'RestThreshold', 0, ...
+    'ThresholdZC', thresholdZC, ...
+    'ThresholdSSC', thresholdSSC, ...
+    'SaveFinalModel', 'emgModel.mat');
