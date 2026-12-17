@@ -1,50 +1,101 @@
 
+
 function liveShimmer()
 
 clc;
 
 %% SETTINGS
+
 comPort = '6';
 
-fs = 2000;              % Actual EXG sampling frequency
+fs = 2000;              % EXG sampling frequency
 generalFs = 2048;       % General Shimmer sampling frequency
 
 scriptFolder = fileparts(mfilename('fullpath'));
 
-%% LOAD NORMALIZATION PARAMETERS
 normalizationFile = fullfile(scriptFolder, ...
     'EMG_Normalization.mat');
 
+
+%% LOAD NORMALIZATION PARAMETERS
+
 if ~isfile(normalizationFile)
-    error('EMG_Normalization.mat not found.');
+    error('EMG_Normalization.mat not found: %s', normalizationFile);
 end
 
 normalization = load(normalizationFile);
 
-if ~isfield(normalization, 'ScaleFactors') || ...
-        numel(normalization.ScaleFactors) < 6
-    error('ScaleFactors must contain at least 6 values.');
+requiredFields = {
+    'FeatureNames'
+    'ScaleFactors'
+    'AdditiveOffsets'
+    'thresholdZC'
+    'thresholdSSC'
+    'Window_Duration'
+    'WindowOverlap'
+};
+
+for k = 1:numel(requiredFields)
+
+    if ~isfield(normalization, requiredFields{k})
+
+        error('Missing field in normalization file: %s', ...
+            requiredFields{k});
+
+    end
+
 end
 
-% Feature order:
-% MAV1 MAV2 RMS1 RMS2 WL1 WL2 ZC1 ZC2 SSC1 SSC2
-
-liveScaleFactors = [
-    normalization.ScaleFactors(1:6), ...
-    1, 1, 1, 1
+expectedFeatureNames = [
+    "MAV1", "MAV2", ...
+    "RMS1", "RMS2", ...
+    "WL1", "WL2", ...
+    "ZC1", "ZC2", ...
+    "SSC1", "SSC2", ...
+    "ChannelCorr", ...
+    "LogTotalEnergy", ...
+    "LogVar1", "LogVar2", ...
+    "MDF1", "MDF2", ...
+    "MNF1", "MNF2", ...
+    "RatioMAV", "RatioWL", ...
+    "SumRMS", "DiffRMS", ...
+    "SumWL", "DiffWL"
 ];
 
-%% INITIALIZE PROCESSING
-state = [];
-windowCounter = 0;
+featureNames = string(normalization.FeatureNames(:))';
 
-featureNames = {
-    'MAV1', 'MAV2', ...
-    'RMS1', 'RMS2', ...
-    'WL1', 'WL2', ...
-    'ZC1', 'ZC2', ...
-    'SSC1', 'SSC2'
-};
+if numel(normalization.ScaleFactors) ~= 24
+    error('Expected exactly 24 scale factors.');
+end
+
+if numel(normalization.AdditiveOffsets) ~= 24
+    error('Expected exactly 24 additive offsets.');
+end
+
+if numel(featureNames) ~= 24
+    error('Expected exactly 24 feature names.');
+end
+
+if ~isequal(featureNames, expectedFeatureNames)
+    error('Feature order does not match the expected 24-feature order.');
+end
+
+liveScaleFactors = normalization.ScaleFactors(:)';
+liveAdditiveOffsets = normalization.AdditiveOffsets(:)';
+
+thresholdZC = normalization.thresholdZC;
+thresholdSSC = normalization.thresholdSSC;
+
+windowDuration = normalization.Window_Duration;
+windowOverlap = normalization.WindowOverlap;
+
+
+%% INITIALIZE PROCESSING
+
+state = [];
+
+windowCounter = 0;
+diagnosticsPrinted = false;
 
 fprintf('\n====================================\n');
 fprintf('       LIVE SHIMMER EMG MODE\n');
@@ -54,7 +105,13 @@ fprintf('COM port: %s\n', comPort);
 fprintf('EXG sampling frequency: %d Hz\n', fs);
 fprintf('General sampling frequency: %d Hz\n', generalFs);
 
+fprintf('Number of features: %d\n', numel(featureNames));
+fprintf('Window duration: %.3f seconds\n', windowDuration);
+fprintf('Window overlap: %.0f%%\n', windowOverlap * 100);
+
+
 %% CONNECT TO SHIMMER
+
 shimmer = ShimmerHandleClass(comPort);
 
 cleanupObject = onCleanup(@() cleanupShimmer(shimmer));
@@ -91,15 +148,14 @@ end
 fprintf('Actual general sampling rate: %.2f Hz\n', ...
     actualGeneralFs);
 
-%% CONFIGURE EXG1
 
-% Both EMG channels are handled by EXG1.
-% EXG2 is not used for the normal EMG measurement configuration.
+%% CONFIGURE EXG1
 
 fprintf('\nConfiguring EXG1...\n');
 
 % Existing validated EMG configuration:
 % 2000 SPS, gain 12, recommended EMG input mapping.
+
 configEXG1 = [4 160 16 105 96 32 0 0 2 3];
 
 successEXG1 = shimmer.setexgconfiguration(configEXG1, 1);
@@ -110,18 +166,22 @@ end
 
 fprintf('EXG1 configuration written successfully.\n');
 
-% Configure reference electrode
+
+%% CONFIGURE REFERENCE ELECTRODE
+
 if ~shimmer.setexgreferenceelectrodeconfiguration(0)
     error('Could not configure reference electrode.');
 end
 
 fprintf('Reference electrode configured.\n');
 
+
 %% VERIFY CONFIGURATION
 
 fprintf('\n--- SHIMMER DIAGNOSTICS ---\n');
 
 fprintf('Shimmer version: %d\n', shimmer.ShimmerVersion);
+
 fprintf('Firmware compatibility code: %d\n', ...
     shimmer.FirmwareCompatibilityCode);
 
@@ -138,6 +198,7 @@ end
 
 fprintf('EXG1 configured for 2000 Hz.\n');
 
+
 %% ENABLE ONLY EXG1
 
 shimmer.disableallsensors;
@@ -151,6 +212,7 @@ disp(shimmer.getenabledsignalnames());
 
 fprintf('---------------------------\n');
 
+
 %% START STREAMING
 
 if ~shimmer.start
@@ -160,75 +222,92 @@ end
 fprintf('\nStreaming started.\n');
 fprintf('Press Ctrl+C to stop.\n');
 
+%% INDIVIDUAL REST CALIBRATION
+
+calibrationDuration = 10;
+calibrationTargetSamples = round(calibrationDuration * fs);
+
+calibrationSampleCount = 0;
+calibrationFeatures = zeros(0, 24);
+calibrationState = [];
+calibrationComplete = false;
+
+calibrationFolder = fullfile(scriptFolder, 'RestCalibrations');
+
+if ~exist(calibrationFolder, 'dir')
+    mkdir(calibrationFolder);
+end
+
+featureNames = { ...
+    'MAV1', 'MAV2', ...
+    'RMS1', 'RMS2', ...
+    'WL1', 'WL2', ...
+    'ZC1', 'ZC2', ...
+    'SSC1', 'SSC2', ...
+    'ChannelCorr', ...
+    'LogTotalEnergy', ...
+    'LogVar1', 'LogVar2', ...
+    'MDF1', 'MDF2', ...
+    'MNF1', 'MNF2', ...
+    'RatioMAV', 'RatioWL', ...
+    'SumRMS', 'DiffRMS', ...
+    'SumWL', 'DiffWL'};
+
+fprintf('\nREST CALIBRATION: First 10 seconds\n');
+fprintf('Keep your muscles relaxed.\n');
+fprintf('Target: %d samples per channel.\n\n', ...
+    calibrationTargetSamples);
+
 %% ACQUISITION LOOP
 
 channel1Index = [];
 channel2Index = [];
+timestampIndex = [];
 
 while true
 
     % Read new data
     [newData, signalNameArray] = shimmer.getdata('c');
 
-    % Inspect first received data
-    if ~isempty(newData) && windowCounter == 0
-
-        fprintf('\nReceived data dimensions:\n');
-        disp(size(newData));
-
-        fprintf('Received signal names:\n');
-        disp(signalNameArray);
-
-    end
-
     if isempty(newData)
         pause(0.01);
         continue;
     end
-    % TEMPORARY: Check timestamp increments
-if windowCounter == 0
 
-    timestamps = double(newData(:,1));
+    % Identify channels once
+    if isempty(channel1Index)
 
-    if numel(timestamps) > 1
+        channelNames = string(signalNameArray(:));
 
-        timestampDiff = diff(timestamps);
+        channel1Index = find(channelNames == "EXG1 CH1", 1);
+        channel2Index = find(channelNames == "EXG1 CH2", 1);
+        timestampIndex = find(contains(channelNames, "Time Stamp"), 1);
 
-        fprintf('\nTimestamp samples:\n');
-        disp(timestamps(1:min(10,end)));
+        if isempty(channel1Index) || isempty(channel2Index)
 
-        fprintf('Median timestamp difference: %.6f\n', ...
-            median(timestampDiff));
+            error(['Could not identify both EMG channels. ', ...
+                'Available channels: %s'], ...
+                strjoin(channelNames, ', '));
 
-    end
+        end
 
-end
+        if isempty(timestampIndex)
+            error('Could not identify the timestamp channel.');
+        end
 
-    % Identify EMG channels
-if isempty(channel1Index)
-
-    channelNames = string(signalNameArray);
-
-    channel1Index = find(channelNames == "EXG1 CH1", 1);
-    channel2Index = find(channelNames == "EXG1 CH2", 1);
-
-    if isempty(channel1Index) || isempty(channel2Index)
-
-        error(['Could not identify both EMG channels. ', ...
-            'Available channels: %s'], ...
-            strjoin(channelNames, ', '));
+        fprintf('\nBoth EMG channels identified:\n');
+        fprintf('Channel 1: %s\n', channelNames(channel1Index));
+        fprintf('Channel 2: %s\n', channelNames(channel2Index));
 
     end
 
-    fprintf('Both EMG channels identified:\n');
-    fprintf('Channel 1: %s\n', channelNames(channel1Index));
-    fprintf('Channel 2: %s\n', channelNames(channel2Index));
 
-end
+    %% EXTRACT TWO EMG CHANNELS
 
-    % Extract two EMG channels
     rawChunk = double(newData(:, ...
         [channel1Index, channel2Index]));
+
+    timestamps = double(newData(:, timestampIndex));
 
     if isempty(rawChunk)
         continue;
@@ -239,53 +318,168 @@ end
         continue;
     end
     
-    if size(rawChunk, 1) > 1
+    %% COLLECT FIRST 10 SECONDS OF REST FEATURES
 
-    repeated1 = mean(diff(rawChunk(:,1)) == 0) * 100;
-    repeated2 = mean(diff(rawChunk(:,2)) == 0) * 100;
+if ~calibrationComplete && ~isempty(rawChunk)
 
-    fprintf('Repeated samples: CH1 %.2f%% | CH2 %.2f%%\n', ...
-        repeated1, repeated2);
+    remainingSamples = calibrationTargetSamples - calibrationSampleCount;
+
+    samplesToUse = min(size(rawChunk, 1), remainingSamples);
+
+    calibrationChunk = rawChunk(1:samplesToUse, :);
+
+    [newCalibrationFeatures, calibrationState] = processEMGChunk( ...
+        calibrationChunk, fs, calibrationState, ...
+        thresholdZC, thresholdSSC, ...
+        windowDuration, windowOverlap);
+
+    if ~isempty(newCalibrationFeatures)
+        calibrationFeatures = [
+            calibrationFeatures
+            newCalibrationFeatures
+        ];
+    end
+
+    calibrationSampleCount = calibrationSampleCount + samplesToUse;
+
+    fprintf('Rest calibration: %d / %d samples | %d feature windows\n', ...
+        calibrationSampleCount, ...
+        calibrationTargetSamples, ...
+        size(calibrationFeatures, 1));
+
+    if calibrationSampleCount >= calibrationTargetSamples
+
+        restFeatures = calibrationFeatures;
+        
+        if size(calibrationFeatures, 2) ~= 24
+            error('Calibration feature matrix must have 24 columns.');
+        end
+
+        calibrationFs = fs;
+        windowDurationSaved = windowDuration;
+        windowOverlapSaved = windowOverlap;
+        calibrationDurationSaved = calibrationDuration;
+        savedAt = datetime('now');
+
+        timestamp = char(datetime('now', ...
+            'Format', 'yyyyMMdd_HHmmss'));
+
+        calibrationFile = fullfile(calibrationFolder, ...
+            ['RestFeatures_' timestamp '.mat']);
+
+        save(calibrationFile, ...
+            'restFeatures', ...
+            'featureNames', ...
+            'calibrationFs', ...
+            'windowDurationSaved', ...
+            'windowOverlapSaved', ...
+            'calibrationDurationSaved', ...
+            'calibrationSampleCount', ...
+            'savedAt');
+
+        calibrationComplete = true;
+
+        fprintf('\nREST CALIBRATION COMPLETE!\n');
+        fprintf('Samples per channel: %d\n', calibrationSampleCount);
+        fprintf('Feature matrix: %d x %d\n', ...
+            size(restFeatures, 1), size(restFeatures, 2));
+        fprintf('Saved to: %s\n\n', calibrationFile);
+    end
+end
+
+    %% ONE-TIME ACQUISITION DIAGNOSTICS
+
+    if ~diagnosticsPrinted && size(rawChunk, 1) > 1
+
+        timestampDiff = diff(timestamps);
+
+        validDiff = timestampDiff( ...
+            isfinite(timestampDiff) & timestampDiff > 0);
+
+        fprintf('\n--- ACQUISITION DIAGNOSTICS ---\n');
+
+        if ~isempty(validDiff)
+
+            measuredFs = 1000 / median(validDiff);
+
+            fprintf('Median timestamp difference: %.6f ms\n', ...
+                median(validDiff));
+
+            fprintf('Timestamp-derived rate: %.2f Hz\n', ...
+                measuredFs);
+
+        end
+
+        repeated1 = mean(diff(rawChunk(:,1)) == 0) * 100;
+        repeated2 = mean(diff(rawChunk(:,2)) == 0) * 100;
+
+        fprintf('Repeated CH1 samples: %.2f%%\n', repeated1);
+        fprintf('Repeated CH2 samples: %.2f%%\n', repeated2);
+
+        fprintf('Processing frequency: %d Hz\n', fs);
+
+        fprintf('-------------------------------\n\n');
+
+        diagnosticsPrinted = true;
 
     end
-    timestamps = double(newData(:,1));
-    
-    if numel(timestamps) > 1
-    
-        measuredFs = ...
-            (numel(timestamps)-1) * 1000 / ...
-            (timestamps(end)-timestamps(1));
-    
-        fprintf('Timestamp-derived rate: %.2f Hz\n', measuredFs);
-    
-    end
-    % Process incoming samples
-    [features, state] = processEMGChunk(rawChunk, fs, state);
+
+
+    %% PROCESS INCOMING EMG DATA
+
+    [features, state] = processEMGChunk( ...
+        rawChunk, ...
+        fs, ...
+        state, ...
+        thresholdZC, ...
+        thresholdSSC, ...
+        windowDuration, ...
+        windowOverlap);
 
     if isempty(features)
         continue;
     end
 
-    % Normalize extracted features
-    [normalizedFeatures, normalizedMask] = ...
-        normalizeLiveFeatures(features, liveScaleFactors);
+    if size(features, 2) ~= 24
+        error('Expected 24 extracted features, received %d.', ...
+            size(features, 2));
+    end
 
-    % Display completed windows
+
+    %% NORMALIZE FEATURES
+
+    [normalizedFeatures, normalizedMask] = ...
+        normalizeLiveFeatures( ...
+            features, ...
+            liveScaleFactors, ...
+            liveAdditiveOffsets);
+
+    if size(normalizedFeatures, 2) ~= 24
+        error('Expected 24 normalized features.');
+    end
+
+
+    %% DISPLAY COMPLETED WINDOWS
+
     for row = 1:size(normalizedFeatures, 1)
 
         windowCounter = windowCounter + 1;
 
-        fprintf('\nWindow %d\n', windowCounter);
+        fprintf('\n====================================\n');
+        fprintf('Window %d\n', windowCounter);
+        fprintf('====================================\n');
 
         for k = 1:numel(featureNames)
 
-            fprintf('%-5s: %12.6f\n', ...
-                featureNames{k}, normalizedFeatures(row, k));
+            fprintf('%-16s : %12.8f\n', ...
+    featureNames{k}, normalizedFeatures(row,k));
 
         end
 
-        fprintf('Features with scale factors: %d / 10\n', ...
+        fprintf('Features with valid normalization parameters: %d / 24\n', ...
             sum(normalizedMask));
+
+        fprintf('====================================\n');
 
     end
 
@@ -295,6 +489,7 @@ end
 
 
 %% CLEANUP
+
 function cleanupShimmer(shimmer)
 
 fprintf('\nStopping Shimmer...\n');
