@@ -1,102 +1,154 @@
+
 clear;
 clc;
 close all;
 
-fs = 2000;
+%% =========================================================
+%  MODE SELECTION
+% ==========================================================
 
-%% Add paths
-addpath('Filtering');
-addpath('Feature Extraction');
+mode = "live";       % "train" or "live"
 
-%% Settings
-fs = 2000;
+%% =========================================================
+%  ADD PATHS
+% ==========================================================
 
-inputFolder = 'Reduced_dataset';
-filteredFolder = 'Filtered_dataset';
-outputFolder = 'Segmented_Filtered';
+scriptFolder = fileparts(mfilename('fullpath'));
 
-thresholdZC = 1e-6;
-thresholdSSC = 1e-6;
+addpath(fullfile(scriptFolder, 'Filtering'));
+addpath(fullfile(scriptFolder, 'Feature Extraction'));
 
-%% Filtering
+%% =========================================================
+%  LIVE MODE
+% ==========================================================
 
-if ~exist(filteredFolder, 'dir')
-    mkdir(filteredFolder);
-end
+if mode == "live"
 
-files = dir(fullfile(inputFolder, '*_E1_A1_reduced.mat'));
+    fprintf('Starting live Shimmer mode...\n');
 
-for i = 1:length(files)
+    liveShimmer;
 
-    data = load(fullfile(files(i).folder, files(i).name));
+%% =========================================================
+%  TRAINING MODE
+% ==========================================================
 
-    data.emg = filterEMG(double(data.emg), fs, [], "realtime");
+elseif mode == "train"
 
-    save(fullfile(filteredFolder, files(i).name), '-struct', 'data');
+    fprintf('Starting NinaPro training pipeline...\n');
 
-    fprintf('Filtered %d/%d subjects\n', i, length(files));
+    %% SETTINGS
 
-end
+    fs = 2000;
 
-%% Segmentation
+    inputFolder = fullfile(scriptFolder, 'Reduced_dataset');
+    filteredFolder = fullfile(scriptFolder, 'Filtered_dataset');
+    outputFolder = fullfile(scriptFolder, 'Segmented_Filtered');
 
-[totalActive, totalRest] = segment_dataset( ...
-    filteredFolder, outputFolder);
+    thresholdZC = 0.01;
+    thresholdSSC = 0.01;
 
-%% Find segmented files
-files = dir(fullfile(outputFolder, '**', '*.mat'));
+    %% FILTERING
 
-%% Initialize training data
-allFeatures = [];
-allLabels = [];
+    if ~exist(filteredFolder, 'dir')
+        mkdir(filteredFolder);
+    end
 
-%% Process all segments
-for fileIdx = 1:length(files)
+    files = dir(fullfile(inputFolder, '*_E1_A1_reduced.mat'));
 
-    %% Load segment
-    data = load(fullfile(files(fileIdx).folder, ...
-        files(fileIdx).name));
+    for i = 1:length(files)
 
-    emg = data.signal;
-    fs = data.Fs;
-    gesture = data.label;
+        data = load(fullfile(files(i).folder, files(i).name));
 
-    %% Windowing
-    [windows, labels] = Windowing(emg, fs, gesture);
+        data.emg = filterEMG( ...
+            double(data.emg), fs, [], "realtime");
 
-    %% Feature extraction
-    numWindows = numel(windows);
-    features = zeros(numWindows, 10);
+        save(fullfile(filteredFolder, files(i).name), ...
+            '-struct', 'data');
 
-    for i = 1:numWindows
-
-        x = windows{i};
-
-        features(i, :) = ExtractFeatures( ...
-            x, thresholdZC, thresholdSSC);
+        fprintf('Filtered %d/%d subjects\n', ...
+            i, length(files));
 
     end
 
-    %% Collect features and labels
-    allFeatures = [allFeatures; features];
-    allLabels = [allLabels; labels(:)];
+    %% SEGMENTATION
 
-end
+    [totalActive, totalRest] = segment_dataset( ...
+        filteredFolder, outputFolder);
 
-%% Verify training data
-disp(size(allFeatures));
-disp(size(allLabels));
+    fprintf('Active segments: %d\n', totalActive);
+    fprintf('Rest segments: %d\n', totalRest);
 
-disp(unique(allLabels));
+    %% FIND SEGMENTED FILES
 
-tabulate(allLabels);
+    files = dir(fullfile(outputFolder, '**', '*.mat'));
 
-any(isnan(allFeatures(:)))
-any(isinf(allFeatures(:)))
+    %% INITIALIZE TRAINING DATA
 
-std(allFeatures, 0, 1)
-sum(allFeatures == 0, 1)
+    allFeatures = [];
+    allLabels = [];
 
-%% AI training
-model = Train_AI(allFeatures, allLabels);
+    %% PROCESS ALL SEGMENTS
 
+    for fileIdx = 1:length(files)
+
+        % Load segment
+        data = load(fullfile(files(fileIdx).folder, ...
+            files(fileIdx).name));
+
+        emg = data.signal;
+        fs = data.Fs;
+        gesture = data.label;
+
+        % Windowing
+        [windows, labels] = Windowing(emg, fs, gesture);
+
+        % Feature extraction
+        numWindows = numel(windows);
+        features = zeros(numWindows, 10);
+
+        for i = 1:numWindows
+
+            x = windows{i};
+
+            features(i,:) = ExtractFeatures( ...
+                x, thresholdZC, thresholdSSC);
+
+        end
+
+        % Collect features and labels
+        allFeatures = [allFeatures; features];
+        allLabels = [allLabels; labels(:)];
+
+    end
+
+    %% VERIFY TRAINING DATA
+
+    disp('Training data dimensions:');
+    disp(size(allFeatures));
+    disp(size(allLabels));
+
+    disp('Available labels:');
+    disp(unique(allLabels));
+
+    tabulate(allLabels);
+
+    fprintf('Contains NaN: %d\n', any(isnan(allFeatures(:))));
+    fprintf('Contains Inf: %d\n', any(isinf(allFeatures(:))));
+
+    disp('Feature standard deviations:');
+    disp(std(allFeatures, 0, 1));
+
+    disp('Zero values per feature:');
+    disp(sum(allFeatures == 0, 1));
+
+    %% AI TRAINING
+
+   % model = Train_AI(allFeatures, allLabels);
+
+    %fprintf('Training completed.\n');
+
+%else
+
+    %error('Unknown mode. Choose "train" or "live".');
+
+%end
