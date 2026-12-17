@@ -8,6 +8,7 @@ Fs = 2000;
 Movements = [1 2 5 6];
 Repetitions = 6;
 channels = [1 2];
+rng(42);
 
 %% Find all reduced dataset files
 
@@ -31,7 +32,7 @@ for fileIdx = 1:length(files)
         files(fileIdx).name));
 
     emg = double(data.emg(:, channels));
-    labels = data.stimulus(:);
+    labels = data.restimulus(:);
 
     N = size(emg, 1);
 
@@ -75,21 +76,27 @@ for fileIdx = 1:length(files)
             continue;
         end
 
+        %% Assign types to active repetitions
+
+        activeTypes = createSplitTypes(Repetitions);
+
         %% Save active repetitions
 
         for rep = 1:Repetitions
-
-            signal = emg(startIdx(rep):endIdx(rep), :);
+            startSample = startIdx(rep);
+            endSample = endIdx(rep);
+            signal = emg(startSample:endSample, :);
 
             label = movement;
             repetition = rep;
+            type = activeTypes(rep);
 
             filename = sprintf('%s_M%d_R%d.mat', ...
                 subject, movement, rep);
 
             save(fullfile(movementFolder, filename), ...
                 'signal', 'Fs', 'subject', ...
-                'movement', 'repetition', 'label');
+                'movement', 'repetition', 'label','type','startSample', 'endSample');
 
             totalActive = totalActive + 1;
 
@@ -121,13 +128,17 @@ for fileIdx = 1:length(files)
         restStart = [firstRestStart; endIdx + 1];
         restEnd = [startIdx - 1; lastRestEnd];
 
-        %% Save resting periods
+        %% Identify valid resting periods
+
+        validRestNumbers = [];
 
         for rest = 1:Repetitions + 1
+
             % Skip duplicate resting periods
             if (movement == 2 || movement == 6) && rest == 1
                 continue;
             end
+
             idx = restStart(rest):restEnd(rest);
 
             if isempty(idx) || any(labels(idx) ~= 0)
@@ -136,17 +147,34 @@ for fileIdx = 1:length(files)
                 continue;
             end
 
+            validRestNumbers(end + 1) = rest;
+
+        end
+
+        %% Assign types to valid resting periods
+
+        restTypes = createSplitTypes(length(validRestNumbers));
+
+        %% Save resting periods
+        for restIdx = 1:length(validRestNumbers)
+
+            rest = validRestNumbers(restIdx);
+
+            idx = restStart(rest):restEnd(rest);
+            startSample = idx(1);
+            endSample = idx(end);
             signal = emg(idx, :);
 
             label = 0;
             restNumber = rest;
+            type = restTypes(restIdx);
 
             filename = sprintf('%s_M%d_Rest%d.mat', ...
                 subject, movement, rest);
 
             save(fullfile(movementFolder, filename), ...
                 'signal', 'Fs', 'subject', ...
-                'movement', 'restNumber', 'label');
+                'movement', 'restNumber', 'label', 'type','startSample','endSample');
 
             totalRest = totalRest + 1;
 
@@ -199,4 +227,47 @@ else
 
 end
 
-end % End of function
+end % End of 
+
+%% Helper function: Assign Training, Validation and Test
+
+function types = createSplitTypes(numSegments)
+
+    types = strings(numSegments, 1);
+
+    if numSegments == 0
+        return;
+    end
+
+    % Calculate number of segments in each dataset
+    if numSegments >= 3
+
+        numValidation = max(1, round(0.15 * numSegments));
+        numTest = max(1, round(0.15 * numSegments));
+        numTraining = numSegments - numValidation - numTest;
+
+    else
+
+        numTraining = numSegments;
+        numValidation = 0;
+        numTest = 0;
+
+    end
+
+    % Randomize segment order
+    randomOrder = randperm(numSegments);
+
+    % Assign Training
+    trainingIdx = randomOrder(1:numTraining);
+    types(trainingIdx) = "Training";
+
+    % Assign Validation
+    validationIdx = randomOrder(numTraining + 1 : ...
+        numTraining + numValidation);
+    types(validationIdx) = "Validation";
+
+    % Assign Test
+    testIdx = randomOrder(numTraining + numValidation + 1 : end);
+    types(testIdx) = "Test";
+
+end
