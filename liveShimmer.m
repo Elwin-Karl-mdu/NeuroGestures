@@ -1,6 +1,6 @@
 
 
-function liveShimmer()
+function liveShimmer(onCalibration, onFeatures)
 
 clc;
 
@@ -318,16 +318,26 @@ while true
         continue;
     end
     
-    %% COLLECT FIRST 10 SECONDS OF REST FEATURES
+    
+%% SEPARATE CALIBRATION DATA FROM LIVE DATA
 
-if ~calibrationComplete && ~isempty(rawChunk)
+% By default, process the entire chunk as live data.
+liveChunk = rawChunk;
 
+if ~calibrationComplete
+
+    % Calculate how many samples are still needed for calibration.
     remainingSamples = calibrationTargetSamples - calibrationSampleCount;
 
     samplesToUse = min(size(rawChunk, 1), remainingSamples);
 
+    % First part belongs exclusively to rest calibration.
     calibrationChunk = rawChunk(1:samplesToUse, :);
 
+    % Any remaining samples belong to live recognition.
+    liveChunk = rawChunk(samplesToUse+1:end, :);
+
+    % Process calibration samples.
     [newCalibrationFeatures, calibrationState] = processEMGChunk( ...
         calibrationChunk, fs, calibrationState, ...
         thresholdZC, thresholdSSC, ...
@@ -347,14 +357,17 @@ if ~calibrationComplete && ~isempty(rawChunk)
         calibrationTargetSamples, ...
         size(calibrationFeatures, 1));
 
+    %% CALIBRATION COMPLETE
+
     if calibrationSampleCount >= calibrationTargetSamples
 
         restFeatures = calibrationFeatures;
-        
-        if size(calibrationFeatures, 2) ~= 24
+
+        if size(restFeatures, 2) ~= 24
             error('Calibration feature matrix must have 24 columns.');
         end
 
+        % Save calibration data.
         calibrationFs = fs;
         windowDurationSaved = windowDuration;
         windowOverlapSaved = windowOverlap;
@@ -377,15 +390,40 @@ if ~calibrationComplete && ~isempty(rawChunk)
             'calibrationSampleCount', ...
             'savedAt');
 
+        %% CROSS-DEVICE NORMALIZATION
+
+        [normalizedRestFeatures, restMask] = normalizeLiveFeatures( ...
+            restFeatures, ...
+            liveScaleFactors, ...
+            liveAdditiveOffsets);
+
+        if size(normalizedRestFeatures, 2) ~= 24
+            error('Expected 24 normalized calibration features.');
+        end
+
+        %% TRANSFER FILTER STATE
+
+        % Preserve continuous filtering, but discard calibration windows.
+        state = calibrationState;
+        state.buffer = zeros(0, 2);
+
+        %% SEND CALIBRATION TO MAIN
+
         calibrationComplete = true;
+
+        if nargin >= 1 && ~isempty(onCalibration)
+            onCalibration(normalizedRestFeatures);
+        end
 
         fprintf('\nREST CALIBRATION COMPLETE!\n');
         fprintf('Samples per channel: %d\n', calibrationSampleCount);
         fprintf('Feature matrix: %d x %d\n', ...
             size(restFeatures, 1), size(restFeatures, 2));
         fprintf('Saved to: %s\n\n', calibrationFile);
+
     end
 end
+
 
     %% ONE-TIME ACQUISITION DIAGNOSTICS
 
@@ -426,9 +464,12 @@ end
 
 
     %% PROCESS INCOMING EMG DATA
-
+    
+    if isempty(liveChunk)
+    continue;
+end
     [features, state] = processEMGChunk( ...
-        rawChunk, ...
+        liveChunk, ...
         fs, ...
         state, ...
         thresholdZC, ...
@@ -458,35 +499,15 @@ end
         error('Expected 24 normalized features.');
     end
 
+    %% SEND NORMALIZED FEATURES TO MAIN
 
-    %% DISPLAY COMPLETED WINDOWS
-
-    for row = 1:size(normalizedFeatures, 1)
-
-        windowCounter = windowCounter + 1;
-
-        fprintf('\n====================================\n');
-        fprintf('Window %d\n', windowCounter);
-        fprintf('====================================\n');
-
-        for k = 1:numel(featureNames)
-
-            fprintf('%-16s : %12.8f\n', ...
-    featureNames{k}, normalizedFeatures(row,k));
-
-        end
-
-        fprintf('Features with valid normalization parameters: %d / 24\n', ...
-            sum(normalizedMask));
-
-        fprintf('====================================\n');
-
+    if nargin >= 2 && ~isempty(onFeatures)
+        onFeatures(normalizedFeatures);
     end
 
 end
-
 end
-
+   
 
 %% CLEANUP
 
